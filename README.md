@@ -54,15 +54,19 @@
 
 ## 环境要求
 
-- DeepSeek Harness（web 或桌面端）
-- Node.js ≥ 22（由 DSH 提供）
+- DeepSeek Harness **0.1.x / 0.2.x / 0.3.x**（web 或桌面端；`engines.dsh` 覆盖三条发布轨道）
+- Node.js ≥ 22（由 DSH 提供；DSH 0.2.1-rc.2 起宿主要求 Node 24）
 
 `@deepseek-ai/cordis`、`@deepseek-ai/dsh-tools`、`react` 等均由 DSH 提供，**无需自行安装**。
 
 这些依赖在 `peerDependencies` 里写成**发布轨道范围**（`@deepseek-ai/dsh-tools` 是
-`^0.1.1-rc.2 || ^0.2.0-rc.1`），而不是钉死单个版本 —— DSH 在装包前会把该范围与
-**正在运行的 DSH 版本**做匹配（`semver.satisfies(runtime, range, { includePrerelease: true })`），
-不匹配就在跑 pnpm 之前直接拒装。所以 DSH 跨到新的 0.x 线时，本插件需要跟着补一版范围。
+`^0.1.1-rc.2 || ^0.2.0-rc.1 || ^0.3.0-rc.1`，DSH 0.2.3 起宿主客户端是 React 19），
+而不是钉死单个版本 —— DSH 在装包前会把该范围与**正在运行的 DSH 版本**做匹配
+（`semver.satisfies(runtime, range, { includePrerelease: true })`），不匹配就在跑 pnpm
+之前直接拒装。同一范围也写在 `engines.dsh`（宿主 0.2.1-alpha.3 起先读它，有则只看它）。
+所以 DSH 跨到新的 0.x 线时，本插件需要跟着补一版范围：改 `package.json` 的
+`engines.dsh` 与 `peerDependencies["@deepseek-ai/dsh-tools"]` 两处，再跑
+`node logs/_verify/verify-all.mjs`（`publish-check` 的 C9d 会用本机运行时复算一次判定）。
 
 ---
 

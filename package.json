@@ -1,6 +1,6 @@
 {
   "name": "@baitongserver/dsh-plugin-market",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "百通插件广场：在 DeepSeek Harness 中浏览、搜索并安装百通插件市场的 DSH 插件与百通技能库技能",
   "author": "Yansen <ysen0820@gmail.com>",
   "type": "module",
@@ -32,7 +32,8 @@
     "access": "public"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22",
+    "dsh": "^0.1.1-rc.2 || ^0.2.0-rc.1 || ^0.3.0-rc.1"
   },
   "dsh": {
     "bundle": {
@@ -41,7 +42,7 @@
     "client": {
       "platform": "web",
       "inject": [
-        "@deepseek-ai/dsh-client-runtime",
+        "@deepseek-ai/dsh-client-modules",
         "@deepseek-ai/dsh-client-ui-slots",
         "@deepseek-ai/dsh-client-ui-settings"
       ]
@@ -49,9 +50,9 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "*",
-    "@deepseek-ai/dsh-tools": "^0.1.1-rc.2 || ^0.2.0-rc.1",
+    "@deepseek-ai/dsh-tools": "^0.1.1-rc.2 || ^0.2.0-rc.1 || ^0.3.0-rc.1",
     "@deepseek-ai/schemastery": "*",
-    "react": "^18.2.0"
+    "react": "^18.2.0 || ^19.0.0"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "^4.0.1",

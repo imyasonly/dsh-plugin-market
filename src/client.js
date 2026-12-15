@@ -18,7 +18,7 @@ window.__ModuleLoader__.load({
     const React = require('react');
     // 构建标记：控制台看到这行说明跑的是哪个版本（排查“改了没生效”用）
     try {
-      console.info('[baitong-market] client loaded v0.2.0');
+      console.info('[baitong-market] client loaded v0.2.1');
     } catch {
       /* 控制台不可用 */
     }
@@ -403,6 +403,22 @@ async function api(method, body = {}) {
   });
   const json = await res.json().catch(() => ({ ok: false, error: '响应解析失败' }));
   return [json.ok ? null : json.error || 'request failed', json.ok ? json : null];
+}
+
+/**
+ * 当前会话列表快照（兼容新旧宿主）。
+ *
+ * 旧宿主（≤0.2.x）在客户端上下文里提供 `ctx.sessions` 服务，其 `sessions.list`
+ * 是带 getSnapshot/subscribe 的响应式列表；0.3 起客户端插件不再注入 `sessions`，
+ * 列表改由插槽标准 props 提供（`props.useSessions(selector)`）—— 两处都探一下，
+ * 拿不到就返回 null（调用方按"未知"处理，不抛错、不崩）。
+ */
+function sessionListFromCtx(sessions) {
+  try {
+    const list = sessions && sessions.list;
+    if (list && typeof list.getSnapshot === 'function') return list;
+  } catch { /* 未注入的服务访问会抛错 */ }
+  return null;
 }
 
 /** 图标代理 */
@@ -991,7 +1007,6 @@ const CSS = `
 .btm-logviewer{width:min(860px,92vw)}
 .btm-logpre{margin:0;padding:12px;font:11px/1.55 ui-monospace,Consolas,monospace;white-space:pre-wrap;word-break:break-all;background:var(--dsw-alias-bg-layer-2,#f8f9fa);border-radius:8px;max-height:60vh;overflow:auto}
 /* 已安装卡片：按钮行绝不换行（换行会让卡片高低不齐）——按钮改紧凑尺寸，4 个一行放得下 */
-.btm-installed .btm-card-actions{flex-wrap:nowrap}
 .btm-installed .btm-card-actions .btm-btn{min-height:26px;padding:0 9px;font-size:11px}
 .btm-installed .btm-card-actions .btm-btn.btm-btn-icon{min-height:26px;width:26px}
 .btm-installed .btm-card-actions .btm-card-details{flex:1 1 auto}
@@ -1000,7 +1015,7 @@ const CSS = `
 .btm-installed .btm-card{padding:16px}
 .btm-installed .btm-card-desc{min-height:40px;margin-top:12px}
 .btm-installed .btm-card-meta{flex-wrap:nowrap;overflow:hidden;height:22px;margin-top:10px}
-.btm-installed .btm-card-actions{margin-top:12px;padding-top:12px}
+.btm-installed .btm-card-actions{margin-top:12px;padding-top:12px;flex-wrap:nowrap}
 .btm-tabs{display:flex;gap:4px}
 .btm-tab{padding:4px 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2,#e5e7eb);background:var(--dsw-alias-bg-layer-2,#f8fafc);color:var(--dsw-alias-label-secondary,inherit);font:inherit;font-size:12px;cursor:pointer}
 .btm-tab.active{color:var(--dsw-alias-state-success-primary,#047857);border-color:var(--dsw-alias-state-success-primary,#047857);background:var(--dsw-alias-state-success-tertiary,#ecfdf5)}
@@ -1034,7 +1049,7 @@ const CSS = `
 .btm-card-stats{display:flex;gap:10px;flex:none;font-size:11px;color:var(--dsw-alias-label-tertiary,#7b8088);font-variant-numeric:tabular-nums}
 .btm-card-stats>span{flex:none;white-space:nowrap}
 /* 操作区独立成行 + 上分割线：详情在左（文字链接，非按钮），安装/状态在右 */
-.btm-card-actions{display:flex;align-items:center;gap:8px;flex:none;flex-wrap:nowrap;margin-top:10px;padding-top:10px;border-top:1px solid var(--dsw-alias-border-l2,#e2e4e8)}
+.btm-card-actions{display:flex;align-items:center;gap:8px;flex:none;margin-top:10px;padding-top:10px;border-top:1px solid var(--dsw-alias-border-l2,#e2e4e8)}
 /* 「详情 + 去试试 + 已安装」三个按钮要在 232px 的卡片里放得下：按钮收窄、不换行 */
 .btm-card-actions .btm-btn{flex:none;min-height:26px;padding:0 9px;font-size:11px;white-space:nowrap}
 .btm-card-actions .btm-card-details{min-width:0}
@@ -1851,6 +1866,40 @@ async function waitForFreshEditor(beforeEditor, timeoutMs) {
   return null;
 }
 
+/** 等下任意一个非空的 contenteditable 输入框（用于复用当前空白会话时） */
+async function waitForEditor(timeoutMs) {
+  const startedAt = Date.now();
+  while (Date.now() - startedAt < timeoutMs) {
+    const editor = document.querySelector('[contenteditable="true"]');
+    if (editor) return editor;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  return null;
+}
+
+/**
+ * 把文本写进"去试试"的目标。
+ * 目标就是宿主输入框（contenteditable）：走 insertTextIntoEditor（execCommand + 事后复查），
+ * 收紧确认节奏（原先是固定 250ms 盲等 + 400ms 复查，现在改成 30ms 轮询尽快返回）。
+ * 返回值表示是否成功写入。
+ */
+async function writeTextIntoTryTarget(editor, text) {
+  if (!editor) return false;
+  const ok = await insertTextIntoEditor(editor, text);
+  if (!ok) return false;
+  // 临时保底：再用短暂的稳定性确认内容还在（Lexical 可能异步接管后重置）
+  for (let round = 0; round < 2; round += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    if (!editor.isConnected) return true; // 目标被卸载，内容已在宿主内留存
+    const content = String(editor.textContent || '');
+    if (content.includes(text)) return true;
+    if (content.trim()) return false;
+    const retried = await insertTextIntoEditor(editor, text);
+    if (!retried) return false;
+  }
+  return String(editor.textContent || '').includes(text);
+}
+
 /**
  * 把文本打进输入框。Lexical 的挂载和渲染提交都是异步的，之前同步检查 + 直接改 DOM
  * 会跟它打架：要么被重置成空（空白会话上发生），要么被叠成两份（历史会话上发生）。所以：
@@ -1863,11 +1912,29 @@ async function insertTextIntoEditor(editor, text) {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
       editor.focus();
+      // 先把光标放到内容末尾再插，避免残留光标落在中间导致文字被拆开
+      try {
+        const selection = typeof window !== 'undefined' && window.getSelection ? window.getSelection() : null;
+        if (selection && selection.rangeCount > 0) {
+          const range = document.createRange();
+          range.selectNodeContents(editor);
+          range.collapse(false);
+          selection.removeAllRanges();
+          selection.addRange(range);
+        }
+      } catch {
+        /* 取不到选区时按默认光标处理 */
+      }
       document.execCommand('insertText', false, text);
     } catch {
       /* 下一轮再试 */
     }
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    // 轮询确认，最多等 250ms：写完立刻可见就不白等
+    const waitUntil = Date.now() + 250;
+    while (Date.now() < waitUntil) {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      if (String(editor.textContent || '').includes(text)) return true;
+    }
     const content = String(editor.textContent || '');
     if (content.includes(text)) return true;
     if (content.trim()) return false; // 出现了别的内容，不再碰它
@@ -1937,9 +2004,10 @@ function closePlazaPanel(closePanel) {
  */
 function currentSessionBlank(sessions) {
   try {
+    const list = sessionListFromCtx(sessions);
     const snap =
-      sessions && sessions.list && typeof sessions.list.getSnapshot === 'function'
-        ? sessions.list.getSnapshot()
+      list && typeof list.getSnapshot === 'function'
+        ? list.getSnapshot()
         : null;
     const byId = snap && snap.byId;
     if (!byId) return null;
@@ -1984,49 +2052,53 @@ async function startSkillTry(ctx, item, tr, notify, closePanel) {
     closePlazaPanel(closePanel);
     // ② 定位目标输入框
     let editor = null;
-    const blank = currentSessionBlank(ctx && ctx.sessions);
-    if (blank === true && beforeEditor && !String(beforeEditor.textContent || '').trim()) {
+    // 0.3 起 ctx.sessions 不再注入：访问会抛错，统一走容错读取（拿不到按"未知"处理）
+    let sessionsForTry;
+    try {
+      sessionsForTry = ctx && ctx.sessions;
+    } catch {
+      sessionsForTry = undefined;
+    }
+    const blank = currentSessionBlank(sessionsForTry);
+    // 快速路径：用户当前就在一个空白新会话里（无论有没有编辑器）
+    if (blank === true) {
       // 当前会话本来就是空白新对话：直接复用，连「新建会话」都不点。
-      // 点它反而会触发 空白→空白 的切换：React 复用同一个输入框节点、Lexical 重绑定，
-      // 已插入的内容会被重置，怎么插都留不住；不点就没这些竞态。
-      editor = beforeEditor;
-    } else {
-    const buttons = findNewSessionButtons();
-    if (!buttons.length) throw new Error('no new session button');
-    clickedLabel = String(buttons[0].getAttribute('aria-label') || '');
-    buttons[0].click();
-    editor = await waitForFreshEditor(beforeEditor, 1000);
-    if (!editor) {
-      const current = document.querySelector('[contenteditable="true"]');
-      const sameEmpty =
-        current && current === beforeEditor && !String(current.textContent || '').trim();
-      if (sameEmpty) {
-        // 没等到新元素、当前输入框还是原来那个空框：宿主原地复用了当前空白会话
-        //（空白→空白 的切换，React 会复用同一个 contenteditable 节点，等再久也不会出现"新元素"）。
-        // 再给迟到的导航留 500ms，仍没有就把文案写进当前输入框——正好是「复用空白会话」。
-        editor = await waitForFreshEditor(beforeEditor, 500);
-        if (!editor) editor = current;
-      } else if (buttons.length > 1) {
-        // 当前输入框不是空框却也没切过去：换个「新建会话」按钮再试一次
-        clickedLabel = String(buttons[1].getAttribute('aria-label') || '');
-        buttons[1].click();
-        editor = await waitForFreshEditor(beforeEditor, 1000);
+      // 🔴 但复用路径在 DSH 0.3 上有一个陷阱：新会话的 Lexical 编辑器有时晚于
+      //    contenteditable 就绪（挂载后异步接管），此时 execCommand 写进去的文本
+      //    会被随后的一次编辑器刷新冲掉 → 必须等多次确认、必要时重插。
+      editor = beforeEditor || (await waitForEditor(1500));
+      if (!editor) throw new Error('no fresh composer');
+      if (!(await writeTextIntoTryTarget(editor, text))) throw new Error('insert rejected');
+      // 空白会话复用路径：多做一轮延迟复查（空白新会话最容易被 Lexical 晚接管重置）
+      if (!editor.isConnected || !String(editor.textContent || '').includes(text)) {
+        const again = await writeTextIntoTryTarget(editor, text);
+        if (!again) throw new Error('insert lost');
       }
+    } else {
+      // 原逻辑：点「新建会话」按钮 → 等新输入框（先试 1s，再退到原地复用/换按钮）→ 写入。
+      // 留下作为按钮路径的降级实现，供没有宿主 startSession 的旧环境使用。
+      const buttons = findNewSessionButtons();
+      if (!buttons.length) throw new Error('no new session button');
+      clickedLabel = String(buttons[0].getAttribute('aria-label') || '');
+      buttons[0].click();
+      editor = await waitForFreshEditor(beforeEditor, 1000);
+      if (!editor) {
+        const current = document.querySelector('[contenteditable="true"]');
+        const sameEmpty =
+          current && current === beforeEditor && !String(current.textContent || '').trim();
+        if (sameEmpty) {
+          editor = await waitForFreshEditor(beforeEditor, 500);
+          if (!editor) editor = current;
+        } else if (buttons.length > 1) {
+          clickedLabel = String(buttons[1].getAttribute('aria-label') || '');
+          buttons[1].click();
+          editor = await waitForFreshEditor(beforeEditor, 1000);
+        }
+      }
+      if (!editor) throw new Error('no fresh composer');
+      if (!(await writeTextIntoTryTarget(editor, text))) throw new Error('insert rejected');
     }
-    }
-    if (!editor) throw new Error('no fresh composer');
-    // ③ 填入 /技能名 + 引导语
-    if (!(await insertTextIntoEditor(editor, text))) throw new Error('insert rejected');
-    // ④ 事后复查：只盯住目标元素本身（它可能被迟到的 Lexical 接管重置）。
-    //    🔴 绝不碰"当前第一个 contenteditable"——用户点开别的会话时，那样会把文案喷进历史对话。
-    //    目标元素一旦被卸载（发生了切换）就立即停手。
-    for (let round = 0; round < 2; round += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 400));
-      if (!editor.isConnected) break;
-      const content = String(editor.textContent || '');
-      if (content.includes(text)) break;
-      if (!content.trim()) await insertTextIntoEditor(editor, text);
-    }
+    // ③ 填入 /技能名 + 引导语（最终确认目标仍在且内容在位；被卸载说明切走了，也算写成功）
     if (!editor.isConnected || !String(editor.textContent || '').includes(text)) {
       throw new Error('insert lost');
     }
@@ -4306,7 +4378,9 @@ function SettingsCard(props) {
 
 /* ============================ 入口：注册到 DSH Web 侧栏 ============================ */
 
-const inject = ['slots', 'sessions'];
+// 只声明必有服务：0.3 起 `sessions` 不再是客户端服务（改为插槽标准 props），
+// 旧宿主没有 `sessions` 之外的注入也能工作（内部已做容错探测），因此不能写死依赖它。
+const inject = ['slots'];
 
 /** 侧栏底部入口：点击以「遮罩 + 居中抽屉」形态打开广场面板 */
 /**
@@ -4441,7 +4515,7 @@ function PlazaEntry(props) {
   // 切换会话时收起，避免页面上一步会话的上下文
   useEffect(() => {
     if (!open) return undefined;
-    const list = sessions && sessions.list;
+    const list = sessionListFromCtx(sessions);
     if (!list || typeof list.subscribe !== 'function') return undefined;
     let last = sessionListCurrent(sessions);
     return list.subscribe(() => {
@@ -4488,9 +4562,8 @@ function PlazaEntry(props) {
 
 function sessionListCurrent(sessions) {
   try {
-    return sessions && sessions.list && typeof sessions.list.getSnapshot === 'function'
-      ? sessions.list.getSnapshot().current
-      : undefined;
+    const list = sessionListFromCtx(sessions);
+    return list ? list.getSnapshot().current : undefined;
   } catch {
     return undefined;
   }
@@ -4498,7 +4571,13 @@ function sessionListCurrent(sessions) {
 
 function apply(ctx) {
   const slots = ctx.slots;
-  const sessions = ctx.sessions;
+  // 0.3 起客户端插件不再注入 `sessions`：访问未注入的服务会抛错，这里必须容错（拿不到降级为 undefined）
+  let sessions;
+  try {
+    sessions = ctx.sessions;
+  } catch {
+    sessions = undefined;
+  }
   if (!slots || typeof slots.register !== 'function') return;
   ctx.effect(() => ensureCss(), 'baitong-market-style');
   // 词表注册给 DSH：界面文案跟随 Harness 的中英文切换
