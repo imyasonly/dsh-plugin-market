@@ -18,7 +18,7 @@ window.__ModuleLoader__.load({
     const React = require('react');
     // 构建标记：控制台看到这行说明跑的是哪个版本（排查“改了没生效”用）
     try {
-      console.info('[baitong-market] client loaded v0.2.1');
+      console.info('[baitong-market] client loaded v0.2.2');
     } catch {
       /* 控制台不可用 */
     }
@@ -1058,6 +1058,10 @@ const CSS = `
 .btm-btn{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-height:30px;padding:0 12px;border-radius:8px;border:1px solid var(--dsw-alias-accent,#475569);background:var(--dsw-alias-accent,#475569);color:#fff;font:inherit;font-size:12px;cursor:pointer}
 .btm-btn:hover{filter:brightness(1.08)}
 .btm-btn:disabled{opacity:.55;cursor:not-allowed;filter:none}
+/* 官方插件页详情头部「更新」按钮（plugins.detail.actions 插槽）：与面板按钮同源样式，小一号 */
+.btm-official-update{display:inline-flex;align-items:center;gap:8px;margin-right:4px}
+.btm-official-update .btm-btn{min-height:28px;padding:0 10px;font-size:12px}
+.btm-official-update-note{font-size:12px;color:var(--dsw-alias-label-secondary,#4b5058);white-space:nowrap}
 .btm-btn.primary{background:var(--dsw-alias-state-business-primary,#4d6bfe);border-color:var(--dsw-alias-state-business-primary,#4d6bfe)}
 .btm-btn.danger{background:transparent;color:var(--dsw-alias-state-error-primary,#dc2626);border-color:var(--dsw-alias-state-error-primary,#dc2626)}
 .btm-btn.danger:hover{background:var(--dsw-alias-state-error-tertiary,#fef2f2);filter:none}
@@ -3442,6 +3446,115 @@ const SetDiagIcon = () => iconSvg(['M3 12h4l2-7 4 14 2-7h6']);
 const SetLogIcon = () => iconSvg(['M8 6h13', 'M8 12h13', 'M8 18h13', 'M3 6h.01', 'M3 12h.01', 'M3 18h.01']);
 const SetRstIcon = () => iconSvg(['M3 12a9 9 0 1 0 3-6.7L3 8', 'M3 3v5h5']);
 
+/* ============================ 官方插件页「更新」按钮（plugins.detail.actions 插槽） ============================ */
+
+/**
+ * 挂在 DSH 官方「插件 · 已安装插件 · 插件详情」页头的「更新」按钮。
+ *
+ * DSH 0.3 的详情页头部（插件管理器 PackageDetail）在卸载按钮左边预留了
+ * 插件插槽「plugins.detail.actions」（全局 list，ownerProps = { subject: PluginsSubject }）。
+ * 我们在这里注册一个按钮：
+ *   - 只在 subject.kind === 'bundle' 且检测到有可更新版本（npm registry 或平台
+ *     pinned sha）时渲染；其它 subject / 无更新时 return null（插槽文档要求）。
+ *   - 点击走本机 /baitong-market 的 pluginUpdate（与广场已安装卡片上的「更新」同一套逻辑：
+ *     registry 用 pkg@version，GitHub 源用 repo@pinnedSha），完成后给出提示。
+ *   - 数据源 pluginLatestVersions 对本机已安装插件逐个查（与面板「已安装」标签同源），
+ *     结果缓存在模块级，切详情页不重复请求。
+ */
+function PluginDetailUpdateAction(props) {
+  const tr = useTr();
+  const subject = props && props.subject;
+  const pkg = subject && subject.kind === 'bundle' && subject.pkg ? subject.pkg : null;
+  const name = pkg ? String(pkg.name || '') : '';
+  const [meta, setMeta] = useState(null); // 该 pkg 的 latest 信息
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState('');
+  const aliveRef = useRef(true);
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
+
+  // 进详情页时查一次线上版本（同一页面重复进入用模块级缓存，避免抖动）
+  useEffect(() => {
+    if (!name) {
+      setMeta(null);
+      return undefined;
+    }
+    let cancelled = false;
+    const cached = pluginDetailMetaCache.get(name);
+    if (cached) {
+      setMeta(cached);
+      return undefined;
+    }
+    const loadLatest = async () => {
+      const [, data] = await api('pluginLatestVersions');
+      const item = (data && data.items || []).find((x) => x.pkg === name);
+      if (!item) return;
+      pluginDetailMetaCache.set(name, item);
+      if (!cancelled && aliveRef.current) setMeta(item);
+    };
+    loadLatest().catch(() => { /* 查询失败不显示按钮 */ });
+    return () => {
+      cancelled = true;
+    };
+  }, [name]);
+
+  // 提示短暂停留后自动清除
+  useEffect(() => {
+    if (!note) return undefined;
+    const id = setTimeout(() => {
+      if (aliveRef.current) setNote('');
+    }, 3000);
+    return () => clearTimeout(id);
+  }, [note]);
+
+  if (!pkg || !name) return null;
+  // 没有可更新版本：不渲染（插槽约定：没东西就 return null）
+  if (!meta || !meta.hasUpdate) return null;
+
+  const doUpdate = async () => {
+    if (busy) return;
+    setBusy(true);
+    setNote('');
+    const payload = meta.hubRepo
+      ? { pkg: name, targetRepo: meta.hubRepo, targetSha: meta.hubSha || '', targetVersion: meta.latest || '' }
+      : { pkg: name, targetVersion: meta.latest || '' };
+    const [err, data] = await api('pluginUpdate', payload);
+    if (!aliveRef.current) return;
+    setBusy(false);
+    if (err || (data && data.ok === false)) {
+      setNote(tr('更新失败：') + (err || (data && data.error) || ''));
+      return;
+    }
+    setNote(tr('已开始更新，完成后请重启 DSH'));
+    // 更新完成后该插件不再有新版本：清缓存让下次进详情页重新判断
+    pluginDetailMetaCache.delete(name);
+    setMeta({ ...meta, hasUpdate: false });
+  };
+
+  return (
+    <span className="btm-official-update">
+      <button
+        type="button"
+        className="btm-btn"
+        disabled={busy}
+        title={tr('更新到 {v}', { v: meta.latest || '' })}
+        onClick={doUpdate}
+      >
+        {busy ? tr('更新中…') : tr('更新')}
+      </button>
+      {note ? <span className="btm-official-update-note">{note}</span> : null}
+    </span>
+  );
+}
+
+/** 官方详情页「更新」查询缓存：pkg -> pluginLatestVersions 的 item（含 latest/hasUpdate/hubRepo/hubSha） */
+const pluginDetailMetaCache = new Map();
+
 /**
  * 注册到 DSH 设置页（settings.plugin.item）。
  * 展示配置摘要与已安装技能清单，支持单个/全部更新到远端当前版本。
@@ -4653,6 +4766,25 @@ function apply(ctx) {
       ),
     );
   }
+
+  // 官方「插件 · 已安装插件 · 插件详情」页头：在卸载按钮左边加「更新」按钮。
+  // 插槽只在插件管理页声明（DSH 0.3+），旧版本注入会保持等待，不会报错。
+  slots.inject('plugins.detail.actions', () =>
+    slots.register(
+      {
+        name: 'plugins.detail.actions',
+        id: 'baitong-plugin-update',
+        key: 'baitong-plugin-update',
+        order: 40,
+        locale: 'baitong-market',
+      },
+      (slotProps) => (
+        <I18nProvider t={slotProps && slotProps.t}>
+          <PluginDetailUpdateAction {...slotProps} />
+        </I18nProvider>
+      ),
+    ),
+  );
 }
 
 return { inject, apply };
